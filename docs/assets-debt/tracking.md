@@ -53,6 +53,48 @@ the next period. Per-period installments are allocated in due-date order, so one
 gets its own period's interest. "Next payment" is the first installment after today that no
 payment covers.
 
+### Overdue installments
+
+An installment due by today with no payment (Missing, or still within `missingGraceDays`), unless the next
+installment's payment covers it, is overdue. A due date with no payment is not a real event: `anchor.date` stays at
+the last thing that happened, and `restartDate` moves to the last overdue due date so the engine never schedules it
+again. The plan reports it as `anchor.arrears` (`AnchorArrears`, `lib/financial-models/loan/model.ts`):
+
+- `interestMinor`: the overdue installments' interest not already in the restart's balance. On a daily loan it is
+  the interest accrued to the last overdue due date, taken out of what the next repayment owes; on a per-period
+  loan, each overdue period's own interest plus what a short payment before them left unpaid.
+- `feesMinor`: their cash fees (a cost component paid with each installment), when there are any. Fees are never part
+  of a balance, so they earn no interest.
+- `principalMinor`: the rest of their expected amounts. It stays in `principalMinor`, so interest keeps running on
+  it. An event that takes the balance below it (an extra repayment or a correction) lowers it on that day.
+- `collect`: when the projection assumes it is paid. Installments within the grace days: today, or the day after the
+  restart when the restart is on or after today. Missing ones: the next installment's due date
+  (`overdueCatchUp: "next-installment"`, the default) or that same grace-day date (`"right-away"`), set per loan in
+  Link to Actual (`debts.overdue_catch_up`, schema v71). With no unpaid installment after the restart, both use the
+  grace-day date.
+
+The engines (`loan-daily@10`, `loan-periodic@4`, `arrears.ts`) pay each collection overdue interest first, then
+overdue fees, then overdue principal (never more than is still overdue), as a `repayment` with `assumed` certainty
+and `diagnostics.overdueCollection`. Before planning
+the next installment, the plan takes the collection too, so that installment's split on Repayments is its own.
+`figures.overdue` feeds the note on Repayments and Terms & Schedule (`lib/overdueNote.ts`). The Loans list counts
+an assumed collection dated today as still to come, not as made.
+
+### Paid off in Actual
+
+`clearedSpans` reads the loan account: each day its balance went from owing more than the tolerance to owing no more
+than it, and the day a later draw or charge took it above that again. While the loan is cleared nothing is due:
+installments in that time are left out, except the first, which the payoff may have paid early. One due by a clearing
+with no payment of its own is paid by the payoff, not overdue, and stays paid if the loan reopens later; it carries its
+own period's interest (on a daily loan, not the earlier unpaid installments' too), counted in the payoff's year. When the payoff
+is itself an installment's payment (whatever due date it is matched to) and its interest already holds theirs (daily
+interest, the lender's charges, or a split recorded in Actual), the interest totals count it there only; the same for
+an installment paid with a later one. Bench's per-period allocation holds only its own period's interest, so there the
+earlier installment's interest still counts, in the year of the payment that covered it. An installment a payment is matched to by hand stays in, even while the loan is cleared, and however far ahead it is due;
+a match that would skip an unpaid upcoming installment (anywhere in the schedule) pays the earliest such one instead,
+so it is never left unscheduled. When the last clearing still holds today (`figures.paidOffOn`), the Loans list and Terms &
+Schedule project nothing after it (the offset line ends there too, even on a later overpayment's chart point), and Repayments says when the loan was paid off.
+
 ## Offset accounts
 
 Each offset of a tracked loan is linked to its own Actual account; any of them can also be tracked
@@ -61,7 +103,12 @@ through the cutoff date, and its future simulated deposits and withdrawals apply
 loans list and the tracked projection read the saved links (`trackedLoan.ts`, `DebtList.tsx`);
 Terms & Schedule reads the links being edited (`useOffsetHistory`). Reading offset balances never
 writes to Actual, and an account whose history cannot be read blocks the projection instead of
-being left out.
+being left out. The tracked projection gets the whole history, so each offset starts at the restart with the balance
+it held then; Terms & Schedule's offset line up to the restart comes from the same history. A simulated offset keeps
+its deposits and withdrawals on their own dates (tracking never replaces them), so the engine starts it at the restart
+from those. One that funds the scheduled repayments starts with its balance then in the calculation over the whole
+loan, which takes off the repayments it paid (`offsetSeed.ts`, worked out where the projection runs); if that
+calculation is blocked, so is the projection.
 
 ## Payment rules
 
